@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Chatbot Voice Recorder — Single HTML</title>
+<style>
+  :root{font-family:Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;}
+  body{margin:0;background:#0f1724;color:#e6eef8;display:flex;flex-direction:column;align-items:center;padding:20px;min-height:100vh;}
+  .card{background:linear-gradient(180deg,#0b1220,#071023);width:100%;max-width:960px;padding:18px;border-radius:14px;box-shadow:0 10px 30px rgba(2,6,23,0.6);border:1px solid rgba(255,255,255,0.03)}
+  header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+  h1{font-size:20px;margin:0}
+  .controls{display:flex;gap:8px;flex-wrap:wrap}
+  button{background:#0ea5a6;border:0;padding:10px 12px;border-radius:10px;color:#012;cursor:pointer;font-weight:600}
+  button.ghost{background:transparent;border:1px solid rgba(255,255,255,0.06);color:#dbeafe}
+  button.warn{background:#fb923c;color:#071023}
+  button:disabled{opacity:0.45;cursor:not-allowed}
+  .status{margin-left:12px;color:#a8c0d8;font-size:13px}
+  .row{display:flex;gap:12px}
+  .panel{background:rgba(255,255,255,0.02);padding:12px;border-radius:10px;flex:1;min-width:0}
+  textarea{width:100%;height:120px;background:transparent;border:1px dashed rgba(255,255,255,0.04);color:#e6eef8;padding:10px;border-radius:8px;resize:vertical}
+  .list{margin-top:12px}
+  .item{display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.02);margin-bottom:8px}
+  .meta{flex:1;min-width:0}
+  .meta h4{margin:0;font-size:14px}
+  .meta p{margin:4px 0 0 0;color:#9fb0d0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  small{color:#8aa0c4}
+  .tag{font-size:12px;padding:4px 8px;border-radius:999px;background:rgba(255,255,255,0.03)}
+  .suggestions{margin-top:10px;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);padding:10px;border-radius:8px}
+  .actions{display:flex;gap:6px;flex-wrap:wrap}
+  .hint{margin-top:8px;color:#94a9c8;font-size:13px}
+  footer{margin-top:12px;text-align:center;color:#7f9fc6;font-size:13px}
+  audio{width:200px}
+  @media (max-width:720px){.row{flex-direction:column}}
+</style>
+</head>
+<body>
+  <div class="card">
+    <header>
+      <h1>Chatbot Voice Recorder</h1>
+      <div style="display:flex;align-items:center">
+        <div class="status" id="status">idle</div>
+      </div>
+    </header>
+
+    <div class="row">
+      <div class="panel" style="flex:0 0 300px">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div class="controls">
+            <button id="recordBtn">Start</button>
+            <button id="pauseBtn" class="ghost" disabled>Pause</button>
+            <button id="stopBtn" class="warn" disabled>Stop</button>
+            <button id="downloadAll" class="ghost" disabled>Download All</button>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span class="tag" id="recTimer">00:00</span>
+            <small id="recCount">Recordings: 0</small>
+          </div>
+
+          <div class="hint">
+            Tips: Use a Chrome-based browser for best transcription. Click <b>Start</b> to record & transcribe. You can play, rename, or download recordings.
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <label><small>Live transcript (while recording)</small></label>
+        <textarea id="liveTranscript" placeholder="Transcript will appear here..." readonly></textarea>
+
+        <div class="suggestions" id="suggestionsPanel" style="display:none">
+          <strong>Improvement suggestions</strong>
+          <div id="suggestions"></div>
+        </div>
+
+        <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+          <button id="improveBtn" class="ghost" disabled>Improve Transcript</button>
+          <button id="copyBtn" class="ghost" disabled>Copy Transcript</button>
+          <button id="clearBtn" class="ghost">Clear Transcript</button>
+        </div>
+      </div>
+    </div>
+
+    <hr style="border:none;height:1px;background:rgba(255,255,255,0.02);margin:14px 0">
+
+    <section>
+      <h3 style="margin:6px 0">Saved recordings</h3>
+      <div id="recordingsList" class="list"></div>
+    </section>
+
+    <footer>
+      Made with ❤️ — local-only demo. For AI-powered rewrites integrate a server model (commented in code).
+    </footer>
+  </div>
+
+<script>
+(async function(){
+  // == State ==
+  let mediaStream = null;
+  let mediaRecorder = null;
+  let chunks = [];
+  let recordings = []; // {id, blob, url, name, durationSeconds, createdAt, transcript}
+  let startTime = null;
+  let timerInterval = null;
+  let recognition = null;
+  let isRecording = false;
+
+  // DOM
+  const recordBtn = document.getElementById('recordBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const pauseBtn = document.getElementById('pauseBtn');
+  const liveTranscript = document.getElementById('liveTranscript');
+  const recTimer = document.getElementById('recTimer');
+  const recCount = document.getElementById('recCount');
+  const recordingsList = document.getElementById('recordingsList');
+  const downloadAll = document.getElementById('downloadAll');
+  const improveBtn = document.getElementById('improveBtn');
+  const suggestionsPanel = document.getElementById('suggestionsPanel');
+  const suggestionsDiv = document.getElementById('suggestions');
+  const copyBtn = document.getElementById('copyBtn');
+  const clearBtn = document.getElementById('clearBtn');
+
+  // Utils
+  function formatTime(s){
+    s = Math.floor(s);
+    const mm = String(Math.floor(s/60)).padStart(2,'0');
+    const ss = String(s%60).padStart(2,'0');
+    return `${mm}:${ss}`;
+  }
+  function updateStatus(txt){ document.getElementById('status').innerText = txt; }
+
+  // Timer
+  function startTimer(){
+    startTime = Date.now();
+    recTimer.innerText = "00:00";
+    timerInterval = setInterval(()=>{
+      const elapsed = (Date.now() - startTime)/1000;
+      recTimer.innerText = formatTime(elapsed);
+    },250);
+  }
+  function stopTimer(){
+    clearInterval(timerInterval);
+    timerInterval = null;
+  }
+
+  // Setup speech recognition if available
+  function initSpeechRecognition(){
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+    if(!SpeechRecognition) {
+      console.warn("SpeechRecognition API not available.");
+      return null;
+    }
+    const r = new SpeechRecognition();
+    r.continuous = true;
+    r.interimResults = true;
+    try{ r.lang = navigator.language || 'en-US'; }catch(e){}
+    let interim = '';
+    r.onstart = ()=>{ console.log('sr:start'); updateStatus('transcribing...'); }
+    r.onerror = (e)=>{ console.warn('SR error', e); updateStatus('transcription error'); }
+    r.onend = ()=>{ console.log('sr:end'); if(isRecording) { try{ r.start(); }catch(e){} } else { updateStatus('idle'); } }
+    r.onresult = (ev)=>{
+      let final = '';
+      interim = '';
+      for(let i=ev.resultIndex;i<ev.results.length;i++){
+        const res = ev.results[i];
+        if(res.isFinal) final += res[0].transcript + ' ';
+        else interim += res[0].transcript;
+      }
+      liveTranscript.value = (final + interim).trim();
+      toggleTranscriptButtons();
+    };
+    return r;
+  }
+
+  // Media setup
+  async function ensureMic(){
+    if(mediaStream) return mediaStream;
+    try{
+      mediaStream = await navigator.mediaDevices.getUserMedia({audio:true});
+      return mediaStream;
+    }catch(err){
+      alert('Microphone permission denied or unavailable. Please allow microphone access and reload.');
+      throw err;
+    }
+  }
+
+  // Start recording
+  async function startRecording(){
+    await ensureMic();
+    chunks = [];
+    mediaRecorder = new MediaRecorder(mediaStream);
+    mediaRecorder.ondataavailable = e => { if(e.data && e.data.size>0) chunks.push(e.data); };
+    mediaRecorder.onstart = ()=>{ console.log('rec started'); updateStatus('recording'); startTimer(); };
+    mediaRecorder.onstop = ()=>{ console.log('rec stopped'); stopTimer(); updateStatus('processing'); handleStop(); };
+    mediaRecorder.start(250); // timeslice for dataavailable
+    isRecording = true;
+    recordBtn.innerText = 'Recording...';
+    recordBtn.disabled = true;
+    stopBtn.disabled = false;
+    pauseBtn.disabled = false;
+    downloadAll.disabled = true;
+    improveBtn.disabled = true;
+    copyBtn.disabled = true;
+    if(!recognition) recognition = initSpeechRecognition();
+    try{ recognition && recognition.start(); } catch(e) { console.warn('sr start fail', e); }
+    updateUI();
+  }
+
+  function pauseRecording(){
+    if(!mediaRecorder) return;
+    if(mediaRecorder.state === 'recording'){
+      mediaRecorder.pause();
+      pauseBtn.innerText = 'Resume';
+      updateStatus('paused');
+      stopTimer();
+    } else if(mediaRecorder.state === 'paused'){
+      mediaRecorder.resume();
+      pauseBtn.innerText = 'Pause';
+      updateStatus('recording');
+      startTimer();
+    }
+  }
+
+  function stopRecording(){
+    if(!mediaRecorder) return;
+    isRecording = false;
+    try{ recognition && recognition.stop(); }catch(e){}
+    if(mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+    recordBtn.innerText = 'Start';
+    recordBtn.disabled = false;
+    stopBtn.disabled = true;
+    pauseBtn.disabled = true;
+    pauseBtn.innerText = 'Pause';
+    updateUI();
+  }
+
+  // After stop: save blob, create url, store transcript
+  async function handleStop(){
+    const blob = new Blob(chunks, {type: 'audio/webm'});
+    const url = URL.createObjectURL(blob);
+    // Estimate duration from timer if available
+    const createdAt = new Date();
+    let durationSeconds = 0;
+    try {
+      if(startTime) durationSeconds = Math.round((Date.now() - startTime)/1000);
+    } catch(e){}
+    const transcript = (liveTranscript.value || '').trim();
+    const id = 'rec_' + Date.now();
+    recordings.unshift({id, blob, url, name: `Recording ${recordings.length+1}`, durationSeconds, createdAt, transcript});
+    // Clear live transcript (keeps last text in textarea for editing)
+    // liveTranscript.value = '';
+    updateUI();
+    updateStatus('idle');
+    // reset chunks
+    chunks = [];
+  }
+
+  // UI render
+  function updateUI(){
+    recCount.innerText = `Recordings: ${recordings.length}`;
+    recordingsList.innerHTML = '';
+    recordings.forEach(rec => {
+      const el = document.createElement('div'); el.className='item';
+      const meta = document.createElement('div'); meta.className='meta';
+      const h = document.createElement('h4'); h.textContent = rec.name;
+      const p = document.createElement('p');
+      p.textContent = `${rec.durationSeconds?formatTime(rec.durationSeconds):'–'} • ${rec.createdAt.toLocaleString()}`;
+      meta.appendChild(h); meta.appendChild(p);
+
+      const audio = document.createElement('audio'); audio.controls = true;
+      audio.src = rec.url;
+
+      const actions = document.createElement('div'); actions.className='actions';
+      const dlBtn = document.createElement('button'); dlBtn.className='ghost'; dlBtn.textContent='Download';
+      dlBtn.onclick = ()=>downloadRecording(rec);
+      const renameBtn = document.createElement('button'); renameBtn.className='ghost'; renameBtn.textContent='Rename';
+      renameBtn.onclick = ()=>{ const n = prompt('New name', rec.name); if(n){ rec.name=n; updateUI(); } };
+      const deleteBtn = document.createElement('button'); deleteBtn.className='warn'; deleteBtn.textContent='Delete';
+      deleteBtn.onclick = ()=>{ if(confirm('Delete recording?')){ URL.revokeObjectURL(rec.url); recordings = recordings.filter(r=>r.id!==rec.id); updateUI(); } };
+      const copyTextBtn = document.createElement('button'); copyTextBtn.className='ghost'; copyTextBtn.textContent='Copy Transcript';
+      copyTextBtn.onclick = ()=>{ navigator.clipboard.writeText(rec.transcript || '').then(()=>alert('Transcript copied')) };
+
+      const viewTranscriptBtn = document.createElement('button'); viewTranscriptBtn.className='ghost'; viewTranscriptBtn.textContent='Show Transcript';
+      viewTranscriptBtn.onclick = ()=>{
+        liveTranscript.value = rec.transcript || '';
+        toggleTranscriptButtons();
+        suggestionsPanel.style.display = 'none';
+        window.scrollTo({top:0,behavior:'smooth'});
+      };
+
+      const improveRecBtn = document.createElement('button'); improveRecBtn.className='ghost'; improveRecBtn.textContent='Improve';
+      improveRecBtn.onclick = ()=>{ showImprovements(rec.transcript || ''); liveTranscript.value = rec.transcript || ''; };
+
+      actions.appendChild(audio);
+      actions.appendChild(dlBtn);
+      actions.appendChild(renameBtn);
+      actions.appendChild(deleteBtn);
+      actions.appendChild(viewTranscriptBtn);
+      actions.appendChild(copyTextBtn);
+      actions.appendChild(improveRecBtn);
+
+      el.appendChild(meta);
+      el.appendChild(actions);
+      recordingsList.appendChild(el);
+    });
+    downloadAll.disabled = recordings.length === 0;
+  }
+
+  function downloadRecording(rec){
+    const a = document.createElement('a');
+    a.href = rec.url;
+    // file extension based on blob type
+    const ext = (rec.blob.type.includes('webm') ? 'webm' : 'wav');
+    a.download = `${rec.name || 'recording'}.${ext}`;
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  downloadAll.onclick = ()=>{
+    // download all individually
+    recordings.forEach(rec => downloadRecording(rec));
+  };
+
+  // Improve transcript: simple heuristics
+  function improveText(raw){
+    if(!raw || raw.trim().length===0) return {original:'', improved:'', notes:['No transcript available']};
+    let improved = raw.trim();
+
+    const notes = [];
+
+    // 1) Remove filler words
+    const fillers = ['um','uh','like','you know','i mean','so','actually','basically','right','okay','ok','well'];
+    const fillerPattern = new RegExp('\\b(' + fillers.join('|') + ')\\b','ig');
+    let withoutFillers = improved.replace(fillerPattern, '').replace(/\s{2,}/g,' ').trim();
+    if(withoutFillers.length < improved.length - 3) notes.push('Removed common filler words.');
+    improved = withoutFillers;
+
+    // 2) Normalize repeated words (e.g., "very very" -> "very")
+    improved = improved.replace(/\b(\w+)(?:\s+\1){1,}\b/ig, '$1');
+
+    // 3) Break up very long sentences into shorter ones at commas/semicolons and add periods if needed
+    const sentences = improved.split(/(?<=[.?!])\s+|(?<=,)\s+/);
+    const newSentences = [];
+    let splitCount = 0;
+    for(let s of sentences){
+      s = s.trim();
+      if(s.length > 140){
+        // split by semicolon or comma into smaller clauses
+        const parts = s.split(/[,;:]/).map(p=>p.trim()).filter(Boolean);
+        if(parts.length>1){
+          newSentences.push(...parts.map(p => p.charAt(0).toUpperCase() + p.slice(1) + '.'));
+          splitCount += parts.length-1;
+          continue;
+        }else{
+          // force-split in the middle
+          const mid = Math.floor(s.length/2);
+          newSentences.push(s.slice(0,mid).trim() + '.');
+          newSentences.push(s.slice(mid).trim() + '.');
+          splitCount++;
+          continue;
+        }
+      }
+      newSentences.push(s);
+    }
+    if(splitCount) notes.push(`Split ${splitCount} long sentence(s) into shorter ones.`);
+    improved = newSentences.join(' ').replace(/\s{2,}/g,' ').trim();
+
+    // 4) Detect possible action items (verbs like "please", "send", "email", "call", "remind")
+    const actions = [];
+    const actionWords = ['please','send','email','call','remind','schedule','book','confirm','create','setup','set up','assign'];
+    const lower = improved.toLowerCase();
+    for(let a of actionWords) if(lower.includes(a)) actions.push(a);
+    if(actions.length) notes.push('Possible action items found: ' + [...new Set(actions)].join(', '));
+
+    // 5) Offer a concise rewrite: try to keep core subjects & verbs
+    // Very simple approach: take the first 2 sentences as concise summary
+    const summary = improved.split(/[.?!]\s+/).filter(Boolean).slice(0,2).join('. ') + (improved.split(/[.?!]\s+/).length>2? '...' : '');
+    notes.push('Concise summary generated.');
+
+    return {original: raw, improved, summary, notes};
+  }
+
+  function showImprovements(text){
+    const res = improveText(text || '');
+    suggestionsPanel.style.display = 'block';
+    suggestionsDiv.innerHTML = '';
+    const ol = document.createElement('div');
+    ol.innerHTML = `<p style="margin:6px 0"><strong>Suggested improved transcript</strong></p>
+      <p style="margin:6px 0"><em>${escapeHtml(res.improved)}</em></p>
+      <p style="margin:8px 0"><strong>Summary</strong>: ${escapeHtml(res.summary)}</p>
+      <p style="margin:6px 0"><strong>Notes</strong>: ${res.notes.join(' • ')}</p>
+      <p style="margin:8px 0"><button id="applyImpr" class="ghost">Apply improved text to editor</button>
+      <button id="copyImproved" class="ghost">Copy improved</button>
+      <button id="downloadTxt" class="ghost">Download .txt</button></p>
+    `;
+    suggestionsDiv.appendChild(ol);
+    document.getElementById('applyImpr').onclick = ()=>{
+      liveTranscript.value = res.improved;
+      toggleTranscriptButtons();
+    };
+    document.getElementById('copyImproved').onclick = ()=>{ navigator.clipboard.writeText(res.improved || '').then(()=>alert('Improved text copied')) };
+    document.getElementById('downloadTxt').onclick = ()=>{ const blob = new Blob([res.improved || ''], {type:'text/plain'}); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'improved-transcript.txt'; document.body.appendChild(a); a.click(); a.remove(); };
+  }
+
+  function escapeHtml(s){ return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'); }
+
+  function toggleTranscriptButtons(){
+    const hasText = liveTranscript.value.trim().length > 0;
+    improveBtn.disabled = !hasText;
+    copyBtn.disabled = !hasText;
+  }
+
+  // Copy live transcript
+  copyBtn.onclick = ()=>{ navigator.clipboard.writeText(liveTranscript.value || '').then(()=>alert('Transcript copied')) };
+
+  clearBtn.onclick = ()=>{ if(confirm('Clear the transcript editor?')){ liveTranscript.value=''; toggleTranscriptButtons(); suggestionsPanel.style.display='none'; } };
+
+  // Improve button click
+  improveBtn.onclick = ()=>{ showImprovements(liveTranscript.value || ''); };
+
+  // Buttons: Start / Stop / Pause
+  recordBtn.onclick = async ()=>{
+    if(isRecording) {
+      // already recording. no-op
+      return;
+    }
+    try{
+      await startRecording();
+    }catch(e){}
+  };
+  pauseBtn.onclick = ()=>pauseRecording();
+  stopBtn.onclick = ()=>stopRecording();
+
+  // When page unload: revoke URLs
+  window.addEventListener('beforeunload', ()=>{ recordings.forEach(r=>{ try{ URL.revokeObjectURL(r.url);}catch(e){} }); });
+
+  // Keyboard shortcuts: R to start/stop
+  window.addEventListener('keydown', (e)=>{
+    if(e.key.toLowerCase()==='r' && (document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA')){
+      if(!isRecording) recordBtn.click();
+      else stopBtn.click();
+    }
+  });
+
+  // If user clicks record while no mic permission yet, ensure prompt appears
+  // Initialize status UI
+  updateUI();
+  updateStatus('idle');
+
+  // Optional: hook for uploading transcripts to an AI server for better rewrites
+  // function aiRewrite(text){
+  //   // Example: POST to your API that runs GPT-style model and returns improved text.
+  //   // return fetch('/api/ai-rewrite',{method:'POST', body: JSON.stringify({text}), headers:{'Content-Type':'application/json'}})
+  //   //   .then(r=>r.json());
+  // }
+
+})();
+</script>
+</body>
+</html>

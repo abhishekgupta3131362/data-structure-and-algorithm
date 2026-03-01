@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Motor & LED Simulator</title>
+  <style>
+    :root{
+      --bg:#0f1724; /* dark */
+      --card:#0b1220;
+      --accent:#4ade80; /* green */
+      --muted:#9aa6b2;
+    }
+    html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,Arial;background:linear-gradient(180deg,#071026 0%, #081327 100%);color:#e6eef6}
+    .wrap{max-width:980px;margin:32px auto;padding:20px}
+    h1{margin:0 0 8px;font-size:20px}
+    .card{background:rgba(255,255,255,0.03);border-radius:12px;padding:18px;box-shadow:0 6px 24px rgba(2,6,23,0.6)}
+
+    .controls{display:flex;gap:12px;flex-wrap:wrap;margin-top:14px}
+    button{background:#06202b;border:1px solid rgba(255,255,255,0.06);color:#dff; padding:10px 14px;border-radius:10px;cursor:pointer}
+    button.primary{background:linear-gradient(90deg,#0ea5a4,#06b6d4);color:#022}
+    .btn-red{background:#ef4444;color:white}
+
+    .sim-row{display:flex;gap:18px;margin-top:18px;align-items:center}
+    .stage{flex:1;display:flex;gap:12px}
+
+    /* Motor visual */
+    .motor-wrap{width:320px;height:320px;background:radial-gradient(circle at 30% 20%, rgba(255,255,255,0.02), transparent 20%), linear-gradient(180deg,#061826,#071732);border-radius:12px;display:flex;align-items:center;justify-content:center;position:relative}
+
+    .motor{width:220px;height:220px;border-radius:50%;background:linear-gradient(180deg,#111827,#0b1220);display:grid;place-items:center;position:relative;box-shadow:inset 0 -14px 40px rgba(0,0,0,0.6)}
+    .motor .axis{width:20px;height:20px;background:#d1d5db;border-radius:50%;z-index:5}
+    .motor .rotor{position:absolute;width:80%;height:80%;display:flex;align-items:center;justify-content:center;transform-origin:center center}
+
+    .blade{width:6px;height:70px;background:linear-gradient(180deg,#c7d2fe,#6366f1);border-radius:4px;position:absolute;left:50%;top:50%;transform-origin:50% 90%;}
+    .blade.b2{transform:rotate(90deg) translateY(-50%)}
+    .blade.b3{transform:rotate(180deg) translateY(-50%)}
+    .blade.b4{transform:rotate(270deg) translateY(-50%)}
+
+    /* rotation animation - we'll control duration from JS */
+    @keyframes cw-rotate{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+
+    .rotating{animation-name:cw-rotate;animation-duration:2s;animation-iteration-count:infinite;animation-timing-function:linear}
+
+    /* LED visual */
+    .led-wrap{width:160px;padding:18px;border-radius:10px;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);display:flex;flex-direction:column;align-items:center;gap:10px}
+    .led{width:64px;height:64px;border-radius:50%;background:#222;box-shadow:0 6px 18px rgba(2,6,23,0.6);display:flex;align-items:center;justify-content:center}
+    .led.on{background:radial-gradient(circle at 35% 30%, #fff7c0 0%, #fef08a 8%, #facc15 22%, #f59e0b 60%);box-shadow:0 6px 30px rgba(245,158,11,0.45), 0 0 36px rgba(250,204,21,0.28) ;}
+    .led.off{background:#0b1220;border:2px solid rgba(255,255,255,0.03)}
+
+    .status{font-size:13px;color:var(--muted)}
+    .row{display:flex;gap:8px;align-items:center}
+
+    .footer{margin-top:18px;font-size:13px;color:var(--muted)}
+
+    .slider{width:220px}
+    .small{font-size:13px;color:var(--muted)}
+
+    /* responsive */
+    @media (max-width:880px){.sim-row{flex-direction:column}.motor-wrap{width:100%;height:280px}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Motor & LED Simulator</h1>
+      <div class="small">This page simulates a DC motor turning and an LED lighting up. Use the controls below to start/stop the motor, change speed and toggle the LED. No hardware required — it's a visual simulation of the behavior described in your Raspberry Pi/Arduino code.</div>
+
+      <div class="controls">
+        <button id="startBtn" class="primary">Start Motor</button>
+        <button id="stopBtn">Stop Motor</button>
+        <button id="toggleLedBtn">Toggle LED</button>
+        <label class="row small">Speed: <input id="speed" type="range" min="0.2" max="4" step="0.1" value="2" class="slider"></label>
+        <button id="demoBtn">Run Demo</button>
+      </div>
+
+      <div class="sim-row">
+        <div class="stage">
+          <div class="motor-wrap">
+            <div class="motor" id="motor">
+              <div class="rotor" id="rotor">
+                <div class="blade b1"></div>
+                <div class="blade b2"></div>
+                <div class="blade b3"></div>
+                <div class="blade b4"></div>
+              </div>
+              <div class="axis"></div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:10px;min-width:220px">
+            <div class="led-wrap card" style="padding:14px;">
+              <div style="font-size:14px">LED</div>
+              <div id="led" class="led off" aria-live="polite"></div>
+              <div id="ledStatus" class="status">LED is OFF</div>
+            </div>
+
+            <div style="background:rgba(255,255,255,0.02);padding:12px;border-radius:10px;min-width:220px">
+              <div style="font-size:14px;margin-bottom:8px">Motor Controls</div>
+              <div class="row"><strong>State:</strong> <span id="motorState" class="status">STOPPED</span></div>
+              <div class="row"><strong>Speed (s):</strong> <span id="motorSpeed" class="status">2.0</span></div>
+              <div style="margin-top:10px;font-size:13px;color:var(--muted)">Note: The animation speed is the CSS animation duration in seconds. Lower = faster.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer">Tip: To simulate wiring logic, press <em>Start Motor</em> and turn the LED on. The motor rotation will continue until you stop it. Adjust <strong>Speed</strong> to change rotation.</div>
+    </div>
+  </div>
+
+  <script>
+    // Elements
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const toggleLedBtn = document.getElementById('toggleLedBtn');
+    const demoBtn = document.getElementById('demoBtn');
+    const speedSlider = document.getElementById('speed');
+    const rotor = document.getElementById('rotor');
+    const motorState = document.getElementById('motorState');
+    const motorSpeed = document.getElementById('motorSpeed');
+    const led = document.getElementById('led');
+    const ledStatus = document.getElementById('ledStatus');
+
+    let motorRunning = false;
+    let ledOn = false;
+
+    function updateSpeedUI(){
+      const s = parseFloat(speedSlider.value);
+      motorSpeed.textContent = s.toFixed(1);
+      // CSS animation duration is seconds. We set the duration dynamically.
+      if(motorRunning){
+        rotor.style.animationDuration = s + 's';
+      }
+    }
+
+    startBtn.addEventListener('click', ()=>{
+      motorRunning = true;
+      rotor.classList.add('rotating');
+      // apply current speed
+      rotor.style.animationDuration = speedSlider.value + 's';
+      motorState.textContent = 'RUNNING';
+    });
+
+    stopBtn.addEventListener('click', ()=>{
+      motorRunning = false;
+      rotor.classList.remove('rotating');
+      rotor.style.animationDuration = '';
+      motorState.textContent = 'STOPPED';
+    });
+
+    toggleLedBtn.addEventListener('click', ()=>{
+      ledOn = !ledOn;
+      updateLedUI();
+    });
+
+    speedSlider.addEventListener('input', ()=>{
+      updateSpeedUI();
+    });
+
+    function updateLedUI(){
+      if(ledOn){
+        led.classList.remove('off');
+        led.classList.add('on');
+        ledStatus.textContent = 'LED is ON';
+      } else {
+        led.classList.remove('on');
+        led.classList.add('off');
+        ledStatus.textContent = 'LED is OFF';
+      }
+    }
+
+    // Demo sequence: start motor, turn LED on, speed changes, then stop.
+    demoBtn.addEventListener('click', async ()=>{
+      demoBtn.disabled = true;
+      // start motor
+      startBtn.click();
+      ledOn = true; updateLedUI();
+      await wait(1500);
+      // speed up
+      speedSlider.value = 0.8; updateSpeedUI();
+      await wait(1500);
+      // slow down
+      speedSlider.value = 3.0; updateSpeedUI();
+      await wait(1500);
+      // stop motor
+      stopBtn.click();
+      ledOn = false; updateLedUI();
+      demoBtn.disabled = false;
+    });
+
+    function wait(ms){return new Promise(r=>setTimeout(r,ms));}
+
+    // initialize
+    updateSpeedUI();
+    updateLedUI();
+
+    // Keyboard shortcuts: S=start, X=stop, L=toggle LED, D=demo
+    document.addEventListener('keydown',(e)=>{
+      const key = e.key.toLowerCase();
+      if(key==='s') startBtn.click();
+      if(key==='x') stopBtn.click();
+      if(key==='l') toggleLedBtn.click();
+      if(key==='d') demoBtn.click();
+    });
+  </script>
+</body>
+</html>
